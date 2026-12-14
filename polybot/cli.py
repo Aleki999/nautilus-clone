@@ -3,6 +3,7 @@
     python -m polybot sim                    # simulation, synthetic market, terminal UI
     python -m polybot sim --feed live        # simulation, LIVE Binance + Polymarket data, paper fills
     python -m polybot backtest               # NautilusTrader backtest on synthetic markets
+    python -m polybot backtest --entry late --resolution twap   # late-window mode, 60 s TWAP rule
     python -m polybot node                   # NautilusTrader live node, sandbox (paper) execution
     python -m polybot node --live --i-understand-the-risks   # real Polymarket orders
 """
@@ -25,10 +26,13 @@ from .paper import PaperBroker
 
 def _bot_config(a) -> BotConfig:
     cfg = BotConfig()
-    for k in ("min_edge", "min_confidence", "stake_usd", "starting_balance", "min_train_samples"):
-        v = getattr(a, k, None)
-        if v is not None:
-            setattr(cfg, k, v)
+    # explicit flags win over the entry-mode profile
+    flags = {k: getattr(a, k, None) for k in ("min_edge", "min_confidence", "stake_usd", "starting_balance", "min_train_samples")}
+    cfg.apply_entry_mode(getattr(a, "entry", "standard") or "standard", flags)
+    if getattr(a, "resolution", None):
+        cfg.resolution_price = a.resolution
+    if getattr(a, "twap_secs", None):
+        cfg.twap_secs = a.twap_secs
     return cfg
 
 
@@ -39,6 +43,11 @@ def _add_bot_args(p):
     p.add_argument("--balance", dest="starting_balance", type=float)
     p.add_argument("--min-train-samples", dest="min_train_samples", type=int)
     p.add_argument("--model-dir", default="state/model", help="where the ML engine persists samples + model")
+    p.add_argument("--entry", choices=["standard", "late"], default="standard",
+                   help="late = late-window mode: only trade the last ~90 s, favourites only")
+    p.add_argument("--resolution", choices=["spot", "twap"],
+                   help="how the Chainlink boundary price is read (default spot); check the market's rules")
+    p.add_argument("--twap-secs", dest="twap_secs", type=float, help="TWAP averaging window (default 60)")
 
 
 def cmd_sim(a) -> None:

@@ -67,6 +67,30 @@ class ChainlinkPriceBook:
             i = bisect_right(self.ts, t)  # deque supports indexing, bisect works on it
             return self.px[i - 1] if i > 0 else None
 
+    def twap(self, t0: float, t1: float) -> float | None:
+        """Time-weighted average of the as-of price over [t0, t1] (step function between reports).
+
+        If the book starts after t0, the average covers only the part with data.
+        """
+        with self._lock:
+            n = len(self.ts)
+            i = bisect_right(self.ts, t0)
+            if i == 0:
+                if n == 0 or self.ts[0] > t1:
+                    return None
+                cur_t, cur_p = self.ts[0], self.px[0]
+                i = 1
+            else:
+                cur_t, cur_p = t0, self.px[i - 1]
+            area = 0.0
+            while i < n and self.ts[i] <= t1:
+                area += cur_p * (self.ts[i] - cur_t)
+                cur_t, cur_p = self.ts[i], self.px[i]
+                i += 1
+            area += cur_p * (t1 - cur_t)
+            span = t1 - (t0 if bisect_right(self.ts, t0) > 0 else self.ts[0])
+            return area / span if span > 0 else cur_p
+
     def age(self, now: float) -> float:
         last = self.latest
         return now - last[0] if last else float("inf")

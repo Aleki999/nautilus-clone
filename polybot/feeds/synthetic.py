@@ -14,14 +14,15 @@ import math
 
 import numpy as np
 
-from ..features import digital_fair_up
+from ..resolution import ResolutionRule, digital_prob
 from .base import Snapshot
 from .chainlink import ChainlinkPriceBook
 
 
 class SyntheticMarket:
     def __init__(self, seed: int = 7, start_ts: int = 1_765_699_200, price: float = 100_000.0,
-                 sigma: float = 9e-5, window_secs: int = 300):
+                 sigma: float = 9e-5, window_secs: int = 300, rule: ResolutionRule | None = None):
+        self.rule = rule or ResolutionRule()
         self.rng = np.random.default_rng(seed)
         self.ts = start_ts
         self.price = price
@@ -83,9 +84,12 @@ class SyntheticMarket:
         vol = max(np.diff(np.log(prices)).std(), 1e-6)
         secs_left = self.window_secs - (self.ts % self.window_secs)
         start = self.ts - (self.ts % self.window_secs)
-        strike = self.chainlink.price_at(start)
-        lagged = self.chainlink.price_at(self.ts - 2)
-        fair = digital_fair_up(lagged, strike, vol, secs_left)
+        strike = self.rule.boundary_price(self.chainlink, start)
+        # the market maker knows the resolution rule, but sees the book 2 s late
+        lag_t = self.ts - 2
+        est, eff, _ = self.rule.estimate(self.chainlink, lag_t, start + self.window_secs,
+                                         self.chainlink.price_at(lag_t))
+        fair = digital_prob(est, strike, vol, eff)
         mid = float(np.clip(fair + 0.02 * r.standard_normal(), 0.01, 0.99))
         half = 0.005 + 0.005 * r.random()
         up_bid = round(max(0.001, mid - half), 3)

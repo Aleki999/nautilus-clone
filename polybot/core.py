@@ -19,6 +19,7 @@ from .feeds.base import Snapshot
 from .feeds.chainlink import ChainlinkPriceBook
 from .health import run_checks
 from .model import MLEngine
+from .resolution import ResolutionRule
 from .settlement import ClosedTrade, Performance, Position, SettlementTracker
 from .signals import FusedSignal, fuse
 from .windows import Window, window_for
@@ -38,6 +39,8 @@ class OrderIntent:
 class DecisionView:
     """What the TUI decision panel shows."""
     p_up: float | None = None
+    settle_est: float | None = None
+    locked: float = 0.0
     fused: FusedSignal | None = None
     gate: GateDecision | None = None
     action: str = "WAIT"
@@ -53,6 +56,7 @@ class BotCore:
         self.window: Window | None = None
         self.strike: float | None = None
         self.chainlink = ChainlinkPriceBook()
+        self.rule = ResolutionRule(cfg.resolution_price, cfg.twap_secs)
         # windows that have ended but await their closing Chainlink report: start -> (window, strike)
         self.unresolved: dict[int, tuple[Window, float | None]] = {}
         self.last_sample_ts: float = 0.0
@@ -112,7 +116,12 @@ class BotCore:
         if not self.features.ready(60) or self.strike is None:
             return None
         elapsed = w.elapsed(s.ts)
-        vec = self.features.vector(self.strike, w.remaining(s.ts), self.cfg.window_secs)
+        if self.uses_chainlink:
+            est, eff, locked = self.rule.estimate(self.chainlink, s.ts, w.end, s.ref_price or s.btc_price)
+        else:
+            est, eff, locked = s.btc_price, w.remaining(s.ts), 0.0
+        self.view.settle_est, self.view.locked = est, locked
+        vec = self.features.vector(self.strike, w.remaining(s.ts), self.cfg.window_secs, est, eff, locked)
 
         # capture training samples on a fixed cadence across the whole window
         if elapsed >= 5 and s.ts - self.last_sample_ts >= self.cfg.sample_every_secs:
@@ -165,7 +174,9 @@ class BotCore:
 
     @property
     def _src(self) -> str:
-        return "Chainlink" if self.uses_chainlink else "exchange"
+        if not self.uses_chainlink:
+            return "exchange"
+        return f"Chainlink {self.cfg.twap_secs:.0f}s TWAP" if self.rule.method == "twap" else "Chainlink"
 
     def _strike_for(self, w: Window, s: Snapshot) -> float | None:
         """Polymarket's "price to beat": the reference price at window open."""
@@ -174,7 +185,7 @@ class BotCore:
         if not self.uses_chainlink:
             return s.btc_price
         # final once a report at/after the open has arrived
-        return self.chainlink.price_at(w.start) if self.chainlink.covers(w.start) else None
+        return self.rule.boundary_price(self.chainlink, w.start) if self.rule.ready(self.chainlink, w.start) else None
 
     def _roll_window(self, w: Window, s: Snapshot) -> None:
         prev = self.window
@@ -197,15 +208,16 @@ class BotCore:
                 del self.unresolved[start]
                 self.event(s.ts, f"Window {w.slug(self.cfg.asset)} skipped: no Chainlink price at open")
                 continue
-            if self.chainlink.covers(w.end):
-                self._resolve(w, strike, self.chainlink.price_at(w.end), s.ts, "Chainlink")
+            if self.rule.ready(self.chainlink, w.end):
+                self._resolve(w, strike, self.rule.boundary_price(self.chainlink, w.end), s.ts, self._src)
             elif s.ts - w.end >= self.cfg.resolution_timeout_secs:
                 last = self.chainlink.latest
                 if last is None:
                     continue
                 self.event(s.ts, f"WARNING no Chainlink report after {w.slug(self.cfg.asset)} end; "
                                  f"settling on last known price from {s.ts - last[0]:.0f}s ago")
-                self._resolve(w, strike, last[1], s.ts, "Chainlink (stale)")
+                # the as-of price / TWAP simply carry the last report forward to the boundary
+                self._resolve(w, strike, self.rule.boundary_price(self.chainlink, w.end), s.ts, f"{self._src} (stale)")
             else:
                 continue
             del self.unresolved[start]

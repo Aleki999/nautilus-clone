@@ -30,6 +30,7 @@ class BotConfig:
             min_child_weight=5,
             reg_lambda=1.0,
             eval_metric="logloss",
+            n_jobs=1,  # tiny data + per-second predictions: threads only add overhead
         )
     )
 
@@ -39,6 +40,12 @@ class BotConfig:
     require_signal_agreement: bool = True  # fused rule signal must point the same way
     min_entry_price: float = 0.05
     max_entry_price: float = 0.95
+    favorite_only: bool = False     # only buy the side the market already prices above 0.5
+
+    # --- entry mode -------------------------------------------------------------
+    # "standard": trade anywhere in [decision_start_secs, decision_end_secs]
+    # "late":     late-window mode, see LATE_WINDOW_PROFILE / apply_entry_mode()
+    entry_mode: str = "standard"
 
     # --- risk / sizing ----------------------------------------------------------
     stake_usd: float = 10.0         # fixed stake per trade (the video uses $10)
@@ -55,6 +62,10 @@ class BotConfig:
     # "chainlink": strike & outcome from Chainlink BTC/USD (what Polymarket uses)
     # "exchange":  strike & outcome from the exchange price in Snapshot.btc_price (approximation)
     resolution_source: str = "chainlink"
+    # how the boundary price is read: "spot" (latest report at/before the boundary) or
+    # "twap" (time-weighted average over the `twap_secs` ending at the boundary). See resolution.py.
+    resolution_price: str = "spot"
+    twap_secs: float = 60.0
     max_chainlink_age_secs: float = 10.0
     # if no Chainlink report at/after window end arrives within this many seconds, settle on
     # the last known Chainlink price (and flag it) rather than leave positions stuck
@@ -69,3 +80,42 @@ class BotConfig:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def apply_entry_mode(self, mode: str, overrides: dict | None = None) -> "BotConfig":
+        """Switch entry mode; explicit `overrides` (e.g. CLI flags) win over the profile."""
+        if mode not in ENTRY_MODES:
+            raise ValueError(f"entry mode must be one of {tuple(ENTRY_MODES)}, got {mode!r}")
+        for k, v in ENTRY_MODES[mode].items():
+            setattr(self, k, v)
+        for k, v in (overrides or {}).items():
+            if v is not None:
+                setattr(self, k, v)
+        self.entry_mode = mode
+        return self
+
+
+# Late-window mode: only trade the last ~90 s, when the outcome is far more predictable (and,
+# under TWAP resolution, much of the closing average is already printed). Favourites are
+# expensive, so the edge threshold is lower but confidence must be high; we stop 15 s before the
+# close so orders can fill, and only back the side the market already leads with.
+LATE_WINDOW_PROFILE = dict(
+    decision_start_secs=210,
+    decision_end_secs=285,
+    min_edge=0.02,
+    min_confidence=0.80,
+    min_entry_price=0.50,
+    max_entry_price=0.97,
+    favorite_only=True,
+)
+
+STANDARD_PROFILE = dict(
+    decision_start_secs=BotConfig.decision_start_secs,
+    decision_end_secs=BotConfig.decision_end_secs,
+    min_edge=BotConfig.min_edge,
+    min_confidence=BotConfig.min_confidence,
+    min_entry_price=BotConfig.min_entry_price,
+    max_entry_price=BotConfig.max_entry_price,
+    favorite_only=BotConfig.favorite_only,
+)
+
+ENTRY_MODES = {"standard": STANDARD_PROFILE, "late": LATE_WINDOW_PROFILE}

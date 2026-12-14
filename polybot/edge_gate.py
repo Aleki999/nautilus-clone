@@ -36,6 +36,11 @@ def evaluate(
         cands.append(("DOWN", down_ask, (1 - p_up) - down_ask - taker_fee_per_share(down_ask, cfg.taker_fee_rate)))
     if not cands:
         return GateDecision(False, None, None, 0.0, conf, "no quotes")
+    if cfg.favorite_only and len(cands) == 2:
+        fav = max(cands, key=lambda c: c[1])  # the side the market prices higher
+        if fav[2] < cfg.min_edge:
+            return GateDecision(False, fav[0], fav[1], fav[2], conf, f"favourite {fav[0]} edge {fav[2]:+.3f} < {cfg.min_edge:.3f}")
+        cands = [fav]
     side, price, edge = max(cands, key=lambda c: c[2])
 
     if conf < cfg.min_confidence:

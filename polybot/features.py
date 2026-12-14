@@ -23,12 +23,18 @@ FEATURE_NAMES = [
     "oi_mom_60s", "oi_mom_180s",
     "liq_imb_60s",
     "fair_up", "mkt_up_mid", "mkt_minus_fair", "up_spread",
-    "basis_bps",
+    "basis_bps", "locked_frac", "settle_vs_ref_bps",
 ]
 
 
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _digital(expected: float, strike: float, vol_per_sec: float, eff_secs: float) -> float:
+    if eff_secs <= 1e-9:
+        return 1.0 if expected >= strike else 0.0
+    return _norm_cdf(math.log(expected / strike) / (max(vol_per_sec, 1e-6) * math.sqrt(eff_secs)))
 
 
 def digital_fair_up(price: float, strike: float, vol_per_sec: float, secs_left: float) -> float:
@@ -83,14 +89,21 @@ class FeatureState:
     def ready(self, min_len: int = 60) -> bool:
         return len(self.buf) >= min_len
 
-    def vector(self, strike: float, secs_left: float, window_len: int = 300) -> np.ndarray:
+    def vector(self, strike: float, secs_left: float, window_len: int = 300,
+               settle_est: float | None = None, eff_secs: float | None = None,
+               locked_frac: float = 0.0) -> np.ndarray:
+        """`settle_est` / `eff_secs` / `locked_frac` come from the ResolutionRule: the expected
+        settlement value, its remaining variance in seconds of price variance, and the share of
+        it already fixed (TWAP). Without them this is the spot rule: settle = ref, eff = secs_left."""
         s = self.last
         assert s is not None
         p = s.btc_price
         # distance to strike is measured on the resolution price (Chainlink), not the exchange
         ref = s.ref_price or p
+        est = settle_est if settle_est is not None else ref
+        eff = eff_secs if eff_secs is not None else secs_left
         vol = self.vol_per_sec(60)
-        fair = digital_fair_up(ref, strike, vol, secs_left)
+        fair = _digital(est, strike, vol, eff)
         if s.up_bid is not None and s.up_ask is not None:
             mid = 0.5 * (s.up_bid + s.up_ask)
             spread = s.up_ask - s.up_bid
@@ -104,9 +117,9 @@ class FeatureState:
             "ret_10s": math.log(p / self._ago(10).btc_price),
             "ret_30s": math.log(p / self._ago(30).btc_price),
             "ret_60s": math.log(p / self._ago(60).btc_price),
-            "ret_since_open": math.log(ref / strike),
+            "ret_since_open": math.log(est / strike),
             "vol_60s": vol,
-            "dist_strike_z": math.log(ref / strike) / (vol * math.sqrt(max(secs_left, 1.0))),
+            "dist_strike_z": math.log(est / strike) / (vol * math.sqrt(max(eff, 1.0))),
             "time_left_frac": secs_left / window_len,
             "ofi_10s": self._ofi(10),
             "ofi_30s": self._ofi(30),
@@ -123,6 +136,8 @@ class FeatureState:
             "mkt_minus_fair": mid - fair,
             "up_spread": spread,
             "basis_bps": (ref / p - 1.0) * 1e4,  # Chainlink vs exchange
+            "locked_frac": locked_frac,
+            "settle_vs_ref_bps": (est / ref - 1.0) * 1e4,  # TWAP lag behind the live price
         }
         return np.array([f[k] for k in FEATURE_NAMES], dtype=float)
 

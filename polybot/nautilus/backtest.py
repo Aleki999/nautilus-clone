@@ -22,6 +22,7 @@ from nautilus_trader.model.objects import Money, Price, Quantity
 
 from ..config import BotConfig
 from ..feeds.synthetic import SyntheticMarket
+from ..resolution import ResolutionRule
 from ..windows import Window
 from .data import MicroSnapshot
 from .strategy import PolyUpDownConfig, PolyUpDownStrategy
@@ -45,8 +46,9 @@ def _instrument(w: Window, outcome: str, taker_fee: float) -> BinaryOption:
     )
 
 
-def build_synthetic(n_windows: int, seed: int, taker_fee: float):
-    mkt = SyntheticMarket(seed=seed)
+def build_synthetic(n_windows: int, seed: int, taker_fee: float, rule: ResolutionRule | None = None):
+    rule = rule or ResolutionRule()
+    mkt = SyntheticMarket(seed=seed, rule=rule)
     # align so the first tick is the first second of a fresh window
     first = next(mkt)
     while int(first.ts) % 300 != 0:
@@ -71,7 +73,7 @@ def build_synthetic(n_windows: int, seed: int, taker_fee: float):
                 quotes.append(QuoteTick(inst.id, Price(b, 3), Price(a, 3), Quantity(5_000, 2), Quantity(5_000, 2), ts, ts))
             snap = next(mkt)
         # resolve exactly as Polymarket (and BotCore) do: Chainlink as of window end vs as of open
-        went_up = mkt.chainlink.price_at(w.end) >= mkt.chainlink.price_at(w.start)
+        went_up = rule.boundary_price(mkt.chainlink, w.end) >= rule.boundary_price(mkt.chainlink, w.start)
         settle[up.id] = 1.0 if went_up else 0.0
         settle[down.id] = 0.0 if went_up else 1.0
         # BinaryOption is not auto-expired by the matching engine: send the resolution event
@@ -83,7 +85,8 @@ def build_synthetic(n_windows: int, seed: int, taker_fee: float):
 
 def run_backtest(n_windows: int = 400, seed: int = 7, bot: dict | None = None, log_level: str = "ERROR"):
     cfg = BotConfig(**(bot or {}))
-    instruments, quotes, micro, settle = build_synthetic(n_windows, seed, cfg.taker_fee_rate)
+    rule = ResolutionRule(cfg.resolution_price, cfg.twap_secs)
+    instruments, quotes, micro, settle = build_synthetic(n_windows, seed, cfg.taker_fee_rate, rule)
 
     engine = BacktestEngine(BacktestEngineConfig(trader_id=TraderId("POLYBOT-001"),
                                                  logging=LoggingConfig(log_level=log_level)))
