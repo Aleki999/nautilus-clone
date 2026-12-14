@@ -15,8 +15,11 @@ and XGBoost ML model"*:
 * **Health checks** cover the market feed, quote freshness, feature warm-up, ML model state
   (COLLECTING → TRAINING → READY), the settlement tracker, the market timer and risk limits. The
   bot trades only when all of them pass.
-* A **settlement tracker** resolves each position at window close: Up wins if the final price is
-  at or above the strike.
+* **Chainlink BTC/USD resolution**: as on Polymarket, each window's strike ("price to beat") is the
+  Chainlink BTC/USD price at window open. The outcome is Up if the Chainlink price at window close
+  is at or above it. The feed comes from Polymarket's free Real-Time Data Socket
+  (`wss://ws-live-data.polymarket.com`, topic `crypto_prices_chainlink`).
+* A **settlement tracker** holds positions until the closing Chainlink report arrives, then settles them.
 * **Simulation mode** (paper money) is the default. Real orders need an explicit flag.
 * A **terminal UI** has the same panels as the video: Decision, Health, Performance, Active
   tasks, Activity and Event feed.
@@ -31,7 +34,7 @@ and XGBoost ML model"*:
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-pytest -q          # 9 tests: features, fees, edge gate, settlement, core loop, Nautilus backtest
+pytest -q          # 15 tests: features, fees, edge gate, settlement, Chainlink resolution, core loop, Nautilus backtest
 ```
 
 ## Run
@@ -56,6 +59,7 @@ polybot/
   features.py      microstructure feature engineering (21 features)
   signals.py       weighted signal fusion -> score in [-100, 100]
   model.py         ML engine: collect -> train XGBoost (time-ordered holdout AUC/Brier) -> serve; persist
+  feeds/chainlink.py  Chainlink BTC/USD via Polymarket RTDS + as-of price book (strike & resolution)
   edge_gate.py     ML edge gate + Polymarket fee (rate * p * (1-p)) + stake sizing (fixed or fractional Kelly)
   settlement.py    positions, settlement tracker, performance (win rate, P&L, max drawdown)
   health.py        health checks gating trading
@@ -70,22 +74,31 @@ tests/test_bot.py
 ## How a decision is made
 
 1. Each second a `Snapshot` arrives: BTC price, taker buy/sell volume, top-10 book depth, funding,
-   OI, liquidations, and Polymarket Up/Down bid/ask.
-2. At window open the strike ("price to beat") is fixed. Every 15 s a feature vector is stored
-   as a training sample. At window close all of that window's samples are labelled Up/Down.
-3. Between 30 s and 240 s into the window, if every health check passes and the model is READY:
+   OI, liquidations, Polymarket Up/Down bid/ask, and any new Chainlink BTC/USD reports.
+2. The strike ("price to beat") is the Chainlink price as of window open. It's fixed once a report
+   at or after the open arrives, and the bot can't trade before then. Every 15 s a feature vector
+   is stored as a training sample. Features measure distance to strike on the Chainlink price and
+   include the Chainlink-vs-exchange basis.
+3. Once a Chainlink report at or after window close arrives, usually within a second, the window
+   resolves on the Chainlink price as of close. Positions settle and the window's samples are
+   labelled Up/Down. If Chainlink goes silent for `resolution_timeout_secs` (120 s), the bot
+   settles on the last known Chainlink price and logs a warning. Set
+   `resolution_source="exchange"` to use the exchange price instead (not what Polymarket uses).
+4. Between 30 s and 240 s into the window, if every health check passes and the model is READY:
    `edge_up = P(up) − ask_up − fee(ask_up)` and `edge_down = (1−P(up)) − ask_down − fee(ask_down)`.
    The bot buys the better side if `edge ≥ min_edge`, `max(P, 1−P) ≥ min_confidence`, the price is
    in the 0.05–0.95 band, and the fused signal agrees.
-4. Positions are held to resolution, at most one per window. The model retrains every 12 windows
+5. Positions are held to resolution, at most one per window. The model retrains every 12 windows
    on a rolling 20k-sample buffer.
 
 ## Known gaps / next steps
 
-* Polymarket resolves these markets on the **Chainlink BTC/USD** stream. Here the strike and outcome
-  use the Binance price, which is a close but imperfect proxy. A Chainlink feed should be added
-  for live use.
-* The live feed and node were written against the public APIs and Nautilus 1.231, but they
+* The Chainlink feed is Polymarket's RTDS relay of the Chainlink Data Stream. Getting it straight
+  from Chainlink Data Streams needs paid API credentials; `ChainlinkPriceBook` can be fed from any
+  source. The as-of rule (latest report at or before the boundary) is my reading of the market
+  rules. Compare a few windows against the strikes and outcomes shown on polymarket.com before
+  relying on it.
+* The live feed, node and RTDS client were written against the public APIs and Nautilus 1.231, but they
   haven't been run against the real endpoints yet. Run them in simulation first and watch the
   Health panel.
 * Replace the synthetic market with recorded real data, e.g. `PolymarketDataLoader` plus Binance

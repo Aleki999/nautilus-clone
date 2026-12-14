@@ -15,4 +15,5 @@ class MicroSnapshot(Data):
     open_interest: float = 0.0
     long_liqs: float = 0.0
     short_liqs: float = 0.0
-    strike: float = 0.0
+    ref_ts: float = 0.0     # Chainlink BTC/USD report time (unix secs), 0 = no report this second
+    ref_price: float = 0.0  # Chainlink BTC/USD report price

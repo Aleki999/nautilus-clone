@@ -103,6 +103,9 @@ class MLEngine:
 
     def load(self, path: str | Path) -> None:
         path = Path(path)
+        meta = path / "meta.json"
+        if meta.exists() and json.loads(meta.read_text()).get("features") != FEATURE_NAMES:
+            return  # saved state was built with a different feature set: start fresh
         if (path / "samples.npz").exists():
             d = np.load(path / "samples.npz")
             for x, y in zip(d["X"], d["y"]):

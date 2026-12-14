@@ -5,6 +5,8 @@ Two data paths:
 * live node: aggregates Binance BTCUSDT-PERP trade ticks, order book and funding rates
   itself on a 1-second timer, and polls open interest over REST.
 Polymarket Up/Down quotes always come in as `QuoteTick`s on BinaryOption instruments.
+Chainlink BTC/USD (the resolution source) comes from `MicroSnapshot.ref_*` in backtests and from
+Polymarket RTDS (feeds/chainlink.py, on a background thread) on a live node.
 Orders are IOC limit buys at the current ask; positions are held to resolution.
 """
 
@@ -25,6 +27,7 @@ from nautilus_trader.trading.strategy import Strategy
 from ..config import BotConfig
 from ..core import BotCore, OrderIntent
 from ..feeds.base import Snapshot
+from ..feeds.chainlink import ChainlinkRTDS
 from ..windows import window_for
 from .data import MicroSnapshot
 
@@ -50,7 +53,7 @@ class PolyUpDownStrategy(Strategy):
         self.subscribed: set[InstrumentId] = set()
         # live aggregation state
         self._agg = dict(price=None, buy=0.0, sell=0.0, bid=0.0, ask=0.0, funding=0.0, oi=0.0)
-        self._strikes: dict[int, float] = {}
+        self.chainlink: ChainlinkRTDS | None = None
 
     # -- lifecycle -------------------------------------------------------------
     def on_start(self) -> None:
@@ -62,6 +65,9 @@ class PolyUpDownStrategy(Strategy):
             self.subscribe_trade_ticks(btc)
             self.subscribe_order_book_at_interval(btc, BookType.L2_MBP, depth=10, interval_ms=1000)
             self.subscribe_funding_rates(btc)
+            if self.bot_cfg.resolution_source == "chainlink":
+                self.chainlink = ChainlinkRTDS()
+                self.chainlink.start_in_thread()
             self.clock.set_timer("snapshot", timedelta(seconds=1), callback=self._on_timer)
             if self.config.open_interest_url:
                 self.clock.set_timer("open_interest", timedelta(seconds=5), callback=self._poll_oi)
@@ -116,7 +122,8 @@ class PolyUpDownStrategy(Strategy):
             taker_sell_vol=data.taker_sell_vol, bid_depth=data.bid_depth, ask_depth=data.ask_depth,
             funding_rate=data.funding_rate, open_interest=data.open_interest,
             long_liqs=data.long_liqs, short_liqs=data.short_liqs,
-            strike=data.strike or None, **self._quotes_for(start),
+            ref_ticks=[(data.ref_ts, data.ref_price)] if data.ref_ts else None,
+            **self._quotes_for(start),
         )
         self._process(s)
 
@@ -149,11 +156,10 @@ class PolyUpDownStrategy(Strategy):
             return
         now = self.clock.timestamp_ns() / 1e9
         start = window_for(now, self.bot_cfg.window_secs).start
-        self._strikes.setdefault(start, a["price"])
         s = Snapshot(
             ts=now, btc_price=a["price"], taker_buy_vol=a["buy"], taker_sell_vol=a["sell"],
             bid_depth=a["bid"], ask_depth=a["ask"], funding_rate=a["funding"], open_interest=a["oi"],
-            strike=self._strikes[start], **self._quotes_for(start),
+            ref_ticks=self.chainlink.drain() if self.chainlink else None, **self._quotes_for(start),
         )
         a["buy"] = a["sell"] = 0.0
         self._process(s)

@@ -51,6 +51,15 @@ class BotConfig:
     # Polymarket formula: fee = shares * rate * p * (1 - p); crypto markets use rate 0.072
     taker_fee_rate: float = 0.072
 
+    # --- resolution ---------------------------------------------------------------
+    # "chainlink": strike & outcome from Chainlink BTC/USD (what Polymarket uses)
+    # "exchange":  strike & outcome from the exchange price in Snapshot.btc_price (approximation)
+    resolution_source: str = "chainlink"
+    max_chainlink_age_secs: float = 10.0
+    # if no Chainlink report at/after window end arrives within this many seconds, settle on
+    # the last known Chainlink price (and flag it) rather than leave positions stuck
+    resolution_timeout_secs: float = 120.0
+
     # --- health -----------------------------------------------------------------
     max_quote_age_secs: float = 5.0
     max_feed_age_secs: float = 5.0

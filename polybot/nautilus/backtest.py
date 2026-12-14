@@ -57,21 +57,21 @@ def build_synthetic(n_windows: int, seed: int, taker_fee: float):
         w = Window(int(snap.ts))
         up, down = _instrument(w, "Up", taker_fee), _instrument(w, "Down", taker_fee)
         instruments += [up, down]
-        strike = snap.strike
-        last = snap
         while int(snap.ts) < w.end:
             ts = int(snap.ts * NS)
+            ref_ts, ref_px = snap.ref_ticks[-1] if snap.ref_ticks else (0.0, 0.0)
             micro.append(CustomData(MICRO_TYPE, MicroSnapshot(
                 ts_event=ts, ts_init=ts, btc_price=float(snap.btc_price),
                 taker_buy_vol=float(snap.taker_buy_vol), taker_sell_vol=float(snap.taker_sell_vol),
                 bid_depth=float(snap.bid_depth), ask_depth=float(snap.ask_depth),
                 funding_rate=float(snap.funding_rate), open_interest=float(snap.open_interest),
-                long_liqs=float(snap.long_liqs), short_liqs=float(snap.short_liqs), strike=float(strike))))
+                long_liqs=float(snap.long_liqs), short_liqs=float(snap.short_liqs),
+                ref_ts=float(ref_ts), ref_price=float(ref_px))))
             for inst, b, a in ((up, snap.up_bid, snap.up_ask), (down, snap.down_bid, snap.down_ask)):
                 quotes.append(QuoteTick(inst.id, Price(b, 3), Price(a, 3), Quantity(5_000, 2), Quantity(5_000, 2), ts, ts))
-            last = snap
             snap = next(mkt)
-        went_up = last.btc_price >= strike
+        # resolve exactly as Polymarket (and BotCore) do: Chainlink as of window end vs as of open
+        went_up = mkt.chainlink.price_at(w.end) >= mkt.chainlink.price_at(w.start)
         settle[up.id] = 1.0 if went_up else 0.0
         settle[down.id] = 0.0 if went_up else 1.0
         # BinaryOption is not auto-expired by the matching engine: send the resolution event

@@ -23,6 +23,7 @@ FEATURE_NAMES = [
     "oi_mom_60s", "oi_mom_180s",
     "liq_imb_60s",
     "fair_up", "mkt_up_mid", "mkt_minus_fair", "up_spread",
+    "basis_bps",
 ]
 
 
@@ -86,8 +87,10 @@ class FeatureState:
         s = self.last
         assert s is not None
         p = s.btc_price
+        # distance to strike is measured on the resolution price (Chainlink), not the exchange
+        ref = s.ref_price or p
         vol = self.vol_per_sec(60)
-        fair = digital_fair_up(p, strike, vol, secs_left)
+        fair = digital_fair_up(ref, strike, vol, secs_left)
         if s.up_bid is not None and s.up_ask is not None:
             mid = 0.5 * (s.up_bid + s.up_ask)
             spread = s.up_ask - s.up_bid
@@ -101,9 +104,9 @@ class FeatureState:
             "ret_10s": math.log(p / self._ago(10).btc_price),
             "ret_30s": math.log(p / self._ago(30).btc_price),
             "ret_60s": math.log(p / self._ago(60).btc_price),
-            "ret_since_open": math.log(p / strike),
+            "ret_since_open": math.log(ref / strike),
             "vol_60s": vol,
-            "dist_strike_z": math.log(p / strike) / (vol * math.sqrt(max(secs_left, 1.0))),
+            "dist_strike_z": math.log(ref / strike) / (vol * math.sqrt(max(secs_left, 1.0))),
             "time_left_frac": secs_left / window_len,
             "ofi_10s": self._ofi(10),
             "ofi_30s": self._ofi(30),
@@ -119,6 +122,7 @@ class FeatureState:
             "mkt_up_mid": mid,
             "mkt_minus_fair": mid - fair,
             "up_spread": spread,
+            "basis_bps": (ref / p - 1.0) * 1e4,  # Chainlink vs exchange
         }
         return np.array([f[k] for k in FEATURE_NAMES], dtype=float)
 

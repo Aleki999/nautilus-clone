@@ -16,6 +16,7 @@ from .config import BotConfig
 from .edge_gate import GateDecision, evaluate, stake_for, taker_fee_per_share
 from .features import FeatureState
 from .feeds.base import Snapshot
+from .feeds.chainlink import ChainlinkPriceBook
 from .health import run_checks
 from .model import MLEngine
 from .settlement import ClosedTrade, Performance, Position, SettlementTracker
@@ -51,6 +52,9 @@ class BotCore:
         self.tracker = SettlementTracker(self.perf)
         self.window: Window | None = None
         self.strike: float | None = None
+        self.chainlink = ChainlinkPriceBook()
+        # windows that have ended but await their closing Chainlink report: start -> (window, strike)
+        self.unresolved: dict[int, tuple[Window, float | None]] = {}
         self.last_sample_ts: float = 0.0
         self.view = DecisionView()
         self.events: deque[str] = deque(maxlen=200)
@@ -77,10 +81,25 @@ class BotCore:
             self._log(line)
 
     # -- main entry --------------------------------------------------------------
+    @property
+    def uses_chainlink(self) -> bool:
+        return self.cfg.resolution_source == "chainlink"
+
     def on_snapshot(self, s: Snapshot) -> OrderIntent | None:
+        if s.ref_ticks:
+            self.chainlink.extend(s.ref_ticks)
+        if self.uses_chainlink:
+            s.ref_price = self.chainlink.price_at(s.ts)
+        else:
+            s.ref_price = s.btc_price
         w = window_for(s.ts, self.cfg.window_secs)
         if self.window is None or w.start != self.window.start:
             self._roll_window(w, s)
+        if self.strike is None:
+            self.strike = self._strike_for(w, s)
+            if self.strike is not None:
+                self.event(s.ts, f"Price to beat {self.strike:,.2f} ({self._src})")
+        self._resolve_pending(s)
         self.features.update(s)
 
         self.checks = run_checks(self, s.ts)
@@ -144,28 +163,67 @@ class BotCore:
         label = "long (UP)" if intent.side == "UP" else "short (DOWN)"
         self.act(ts, f"OPEN {label} ${pos.cost:.2f} @ {fill_price:.3f} x {shares:.2f} | conf {intent.decision.confidence:.0%}")
 
+    @property
+    def _src(self) -> str:
+        return "Chainlink" if self.uses_chainlink else "exchange"
+
+    def _strike_for(self, w: Window, s: Snapshot) -> float | None:
+        """Polymarket's "price to beat": the reference price at window open."""
+        if s.strike is not None:
+            return s.strike
+        if not self.uses_chainlink:
+            return s.btc_price
+        # final once a report at/after the open has arrived
+        return self.chainlink.price_at(w.start) if self.chainlink.covers(w.start) else None
+
     def _roll_window(self, w: Window, s: Snapshot) -> None:
         prev = self.window
-        if prev is not None and self.strike is not None and self.features.last is not None:
-            final = self.features.last.btc_price
-            went_up = final >= self.strike
-            self.event(s.ts, f"Window {prev.slug(self.cfg.asset)} resolved {'UP' if went_up else 'DOWN'} ({final:,.2f} vs {self.strike:,.2f})")
-            for t in self.tracker.settle(prev.start, final, s.ts):
-                self._report(t)
-            was_ready = self.ml.model is not None
-            n_before = self.ml.train_count
-            self.ml.label_window(prev.start, went_up)
-            if self.ml.train_count != n_before:
-                m = self.ml.metrics
-                self.event(s.ts, f"ML model {'re' if was_ready else ''}trained v{self.ml.train_count}: "
-                                 f"{int(m['samples'])} samples, holdout AUC {m.get('holdout_auc', float('nan')):.3f}, "
-                                 f"Brier {m['holdout_brier']:.3f}")
+        if prev is not None:
+            if self.uses_chainlink:
+                self.unresolved[prev.start] = (prev, self.strike)
+            elif self.strike is not None and self.features.last is not None:
+                self._resolve(prev, self.strike, self.features.last.btc_price, s.ts, "exchange")
         self.window = w
         self.windows_seen += 1
-        # Polymarket's "price to beat" is the reference price at window open
-        self.strike = s.strike if s.strike is not None else s.btc_price
+        self.strike = None
         self.view = DecisionView()
-        self.event(s.ts, f"Trading window opened {w.slug(self.cfg.asset)} | strike {self.strike:,.2f}")
+        self.event(s.ts, f"Trading window opened {w.slug(self.cfg.asset)}")
+
+    def _resolve_pending(self, s: Snapshot) -> None:
+        for start, (w, strike) in sorted(self.unresolved.items()):
+            if strike is None:
+                # never saw the opening price: no valid label, and no trade was possible
+                self.ml.pending.pop(start, None)
+                del self.unresolved[start]
+                self.event(s.ts, f"Window {w.slug(self.cfg.asset)} skipped: no Chainlink price at open")
+                continue
+            if self.chainlink.covers(w.end):
+                self._resolve(w, strike, self.chainlink.price_at(w.end), s.ts, "Chainlink")
+            elif s.ts - w.end >= self.cfg.resolution_timeout_secs:
+                last = self.chainlink.latest
+                if last is None:
+                    continue
+                self.event(s.ts, f"WARNING no Chainlink report after {w.slug(self.cfg.asset)} end; "
+                                 f"settling on last known price from {s.ts - last[0]:.0f}s ago")
+                self._resolve(w, strike, last[1], s.ts, "Chainlink (stale)")
+            else:
+                continue
+            del self.unresolved[start]
+
+    def _resolve(self, w: Window, strike: float, final: float, ts: float, source: str) -> None:
+        went_up = final >= strike
+        self.event(ts, f"Window {w.slug(self.cfg.asset)} resolved {'UP' if went_up else 'DOWN'} "
+                       f"({source} {final:,.2f} vs {strike:,.2f})")
+        for t in self.tracker.settle(w.start, final, ts):
+            self._report(t)
+        was_ready = self.ml.model is not None
+        n_before = self.ml.train_count
+        self.ml.label_window(w.start, went_up)
+        if self.ml.train_count != n_before:
+            m = self.ml.metrics
+            self.event(ts, f"ML model {'re' if was_ready else ''}trained v{self.ml.train_count}: "
+                           f"{int(m['samples'])} samples, holdout AUC {m.get('holdout_auc', float('nan')):.3f}, "
+                           f"Brier {m['holdout_brier']:.3f}")
 
     def _report(self, t: ClosedTrade) -> None:
         p = t.position

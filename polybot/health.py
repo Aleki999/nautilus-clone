@@ -33,7 +33,12 @@ def run_checks(core, now: float) -> list[Check]:
     detail = f"{st} ({n}/{cfg.min_train_samples} samples)" if st != "READY" else f"READY (v{core.ml.train_count}, {n} samples)"
     checks.append(Check("ML model", st == "READY", detail))
 
-    overdue = core.tracker.overdue(now)
+    if core.uses_chainlink:
+        age = core.chainlink.age(now)
+        checks.append(Check("Chainlink BTC/USD", age <= cfg.max_chainlink_age_secs,
+                            f"last report {age:.1f}s ago" if age != float("inf") else "no reports yet"))
+
+    overdue = core.tracker.overdue(now, grace=cfg.resolution_timeout_secs + 10)
     checks.append(Check("Settlement tracker", not overdue, f"{len(core.tracker.open)} open, {len(overdue)} overdue"))
 
     timer_ok = core.window is not None and core.strike is not None

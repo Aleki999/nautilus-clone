@@ -23,4 +23,8 @@ class Snapshot:
     down_bid: float | None = None
     down_ask: float | None = None
     quote_ts: float | None = None
-    strike: float | None = None  # "price to beat" = BTC price at window open
+    strike: float | None = None  # explicit "price to beat" override; normally derived from Chainlink
+    # Chainlink BTC/USD reports (unix_secs, price) received since the previous snapshot.
+    # Polymarket resolves Up/Down markets on this stream, not on the exchange price above.
+    ref_ticks: list[tuple[float, float]] | None = None
+    ref_price: float | None = None  # filled by BotCore: latest Chainlink price as of this snapshot

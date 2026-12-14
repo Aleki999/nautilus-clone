@@ -16,6 +16,7 @@ import numpy as np
 
 from ..features import digital_fair_up
 from .base import Snapshot
+from .chainlink import ChainlinkPriceBook
 
 
 class SyntheticMarket:
@@ -29,7 +30,9 @@ class SyntheticMarket:
         self.funding = 1e-4
         self.oi = 80_000.0
         self.window_secs = window_secs
-        self.strike = price
+        self.basis = 0.0  # Chainlink vs exchange, relative
+        self.chainlink = ChainlinkPriceBook()
+        self.chainlink.add(start_ts - 60, price)
         self.hist = deque([price] * 61, maxlen=61)
 
     def __iter__(self):
@@ -65,17 +68,24 @@ class SyntheticMarket:
         self.oi *= math.exp(2e-4 * r.standard_normal() + 3e-5 * abs(drift_z))
         self.ts += 1
 
-        # new window -> strike resets to the opening price
-        if self.ts % self.window_secs == 0:
-            self.strike = self.price
         self.hist.append(self.price)
 
-        # market maker: driftless fair value from a lagged price, plus noise
+        # Chainlink BTC/USD: aggregated price with a small wandering basis to this exchange,
+        # reported ~once a second with sub-second lag and the occasional missed report
+        self.basis = 0.98 * self.basis + 0.4e-4 * r.standard_normal()
+        ref_ticks = []
+        if r.random() < 0.9:
+            ref_ticks.append((self.ts - 0.8 * r.random(), self.price * (1 + self.basis)))
+            self.chainlink.extend(ref_ticks)
+
+        # market maker: driftless fair value on the resolution price, from a lagged view, plus noise
         prices = np.array(self.hist)
         vol = max(np.diff(np.log(prices)).std(), 1e-6)
         secs_left = self.window_secs - (self.ts % self.window_secs)
-        lagged = prices[-3]
-        fair = digital_fair_up(lagged, self.strike, vol, secs_left)
+        start = self.ts - (self.ts % self.window_secs)
+        strike = self.chainlink.price_at(start)
+        lagged = self.chainlink.price_at(self.ts - 2)
+        fair = digital_fair_up(lagged, strike, vol, secs_left)
         mid = float(np.clip(fair + 0.02 * r.standard_normal(), 0.01, 0.99))
         half = 0.005 + 0.005 * r.random()
         up_bid = round(max(0.001, mid - half), 3)
@@ -87,5 +97,5 @@ class SyntheticMarket:
             ts=float(self.ts), btc_price=self.price, taker_buy_vol=buy, taker_sell_vol=sell,
             bid_depth=bid_d, ask_depth=ask_d, funding_rate=self.funding, open_interest=self.oi,
             long_liqs=long_liq, short_liqs=short_liq, up_bid=up_bid, up_ask=up_ask,
-            down_bid=down_bid, down_ask=down_ask, quote_ts=float(self.ts), strike=self.strike,
+            down_bid=down_bid, down_ask=down_ask, quote_ts=float(self.ts), ref_ticks=ref_ticks,
         )

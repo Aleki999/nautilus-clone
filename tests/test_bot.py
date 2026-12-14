@@ -60,7 +60,7 @@ def test_features_and_signal():
     mkt = SyntheticMarket(seed=1)
     for _ in range(120):
         fs.update(next(mkt))
-    v = fs.vector(strike=fs.last.strike, secs_left=150)
+    v = fs.vector(strike=mkt.chainlink.price_at(fs.last.ts - 60), secs_left=150)
     assert v.shape == (len(FEATURE_NAMES),) and np.all(np.isfinite(v))
     sig = fuse(fs.as_dict(v))
     assert -100 <= sig.score <= 100
@@ -102,5 +102,5 @@ def test_nautilus_backtest_settles_positions():
     assert res["nautilus_positions"] > 0
     # every entry fill has a matching settlement fill (except possibly the last window)
     assert res["nautilus_fills"] >= 2 * res["nautilus_positions"] - 1
-    # Nautilus accounting agrees with the bot's own ledger to within the open position + fee rounding
+    # Nautilus settles on the same Chainlink outcome as the bot: P&L agrees up to one open position
     assert abs(res["nautilus_realized_pnl"] - core.perf.pnl) < 15

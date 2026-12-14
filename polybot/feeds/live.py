@@ -4,9 +4,8 @@
   markPrice@1s (funding), forceOrder (liquidations); REST polling for open interest.
 * Polymarket Gamma API to discover the current `btc-updown-5m-<ts>` market and its Up/Down
   token ids; CLOB REST order books for the quotes.
-
-Note: Polymarket resolves these markets on the Chainlink BTC/USD stream. Here the strike is
-the Binance price at window open, a close but imperfect proxy.
+* Chainlink BTC/USD via Polymarket RTDS (feeds/chainlink.py): the price these markets resolve on.
+  Every report is forwarded in `Snapshot.ref_ticks`; BotCore derives strike and outcome from it.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ import websockets
 
 from ..windows import window_for
 from .base import Snapshot
+from .chainlink import ChainlinkRTDS
 
 BINANCE_WS = "wss://fstream.binance.com/stream?streams=btcusdt@aggTrade/btcusdt@depth20@100ms/btcusdt@markPrice@1s/btcusdt@forceOrder"
 BINANCE_OI = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT"
@@ -40,7 +40,7 @@ class LiveFeed:
         self.quotes: dict[str, float | None] = dict(up_bid=None, up_ask=None, down_bid=None, down_ask=None)
         self.quote_ts = None
         self.tokens: dict[int, tuple[str, str]] = {}  # window start -> (up_token, down_token)
-        self.strikes: dict[int, float] = {}
+        self.chainlink = ChainlinkRTDS()
         self.status: dict[str, str] = {}
 
     # -- Binance -----------------------------------------------------------------
@@ -130,20 +130,20 @@ class LiveFeed:
     async def stream(self):
         """Async generator of one Snapshot per second."""
         async with httpx.AsyncClient(timeout=10) as http:
-            tasks = [asyncio.create_task(c) for c in (self._binance(), self._open_interest(http), self._polymarket(http))]
+            tasks = [asyncio.create_task(c) for c in (
+                self._binance(), self._open_interest(http), self._polymarket(http), self.chainlink.run())]
             try:
                 while True:
                     await asyncio.sleep(1.0 - (time.time() % 1.0))
                     if self.price is None:
                         continue
                     now = time.time()
-                    start = window_for(now, self.window_secs).start
-                    self.strikes.setdefault(start, self.price)
+                    self.status["chainlink"] = self.chainlink.status
                     yield Snapshot(
                         ts=now, btc_price=self.price, taker_buy_vol=self.buy, taker_sell_vol=self.sell,
                         bid_depth=self.bid_depth, ask_depth=self.ask_depth, funding_rate=self.funding,
                         open_interest=self.oi, long_liqs=self.long_liqs, short_liqs=self.short_liqs,
-                        quote_ts=self.quote_ts, strike=self.strikes[start], **self.quotes,
+                        quote_ts=self.quote_ts, ref_ticks=self.chainlink.drain(), **self.quotes,
                     )
                     self.buy = self.sell = self.long_liqs = self.short_liqs = 0.0
             finally:
