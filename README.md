@@ -73,6 +73,11 @@ relative to each other, not what real markets pay. Late mode wins far more often
 is small (it pays ~$0.83 to win $1), and one loss erases several wins. In real markets, fees and
 competition for favourites near expiry squeeze it further.
 
+## Deploy
+
+Step-by-step instructions (simulation → live paper trading → NautilusTrader → real money,
+including tmux/systemd and wallet setup) are in [DEPLOY.md](DEPLOY.md).
+
 ## Layout
 
 ```

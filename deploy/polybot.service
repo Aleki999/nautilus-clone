@@ -1,0 +1,41 @@
+# systemd unit for polybot. Install:
+#   1. Replace YOU with your Linux user name and /home/YOU/polybot with the clone's path.
+#   2. Pick the command in ExecStart (see DEPLOY.md); keep --no-tui under systemd.
+#   3. sudo cp deploy/polybot.service /etc/systemd/system/
+#      sudo systemctl daemon-reload && sudo systemctl enable --now polybot
+#      journalctl -u polybot -f
+[Unit]
+Description=polybot - Polymarket 5-min BTC Up/Down bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=YOU
+WorkingDirectory=/home/YOU/polybot
+# Credentials for `node` mode (optional for `sim`); the leading "-" means "ignore if missing".
+EnvironmentFile=-/home/YOU/polybot/.env
+Environment=PYTHONUNBUFFERED=1
+
+# Paper trading on live public data (no keys, no orders):
+ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot sim --feed live --no-tui --resolution spot
+# NautilusTrader paper trading (needs .env):
+#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --resolution spot
+# REAL orders - only after weeks of paper results you trust:
+#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --live --i-understand-the-risks --resolution spot --stake 5 --balance 100
+
+# Ctrl+C equivalent so the bot saves its model state on stop
+KillSignal=SIGINT
+TimeoutStopSec=30
+Restart=always
+RestartSec=10
+
+# Hardening: the bot only needs to write state/ and logs/ inside its directory
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/YOU/polybot/state /home/YOU/polybot/logs
+
+[Install]
+WantedBy=multi-user.target
