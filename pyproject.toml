@@ -1,0 +1,15 @@
+[project]
+name = "polybot"
+version = "0.1.0"
+description = "Polymarket 5-minute BTC Up/Down trading bot on NautilusTrader with an XGBoost edge gate"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["polybot*"]
+
+[project.scripts]
+polybot = "polybot.cli:main"
