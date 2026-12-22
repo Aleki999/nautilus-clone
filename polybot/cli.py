@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
 import time
@@ -42,11 +43,12 @@ def _add_bot_args(p):
     p.add_argument("--stake", dest="stake_usd", type=float)
     p.add_argument("--balance", dest="starting_balance", type=float)
     p.add_argument("--min-train-samples", dest="min_train_samples", type=int)
-    p.add_argument("--model-dir", default="state/model", help="where the ML engine persists samples + model")
+    p.add_argument("--model-dir", help="where the ML engine persists samples + model (default: state/model, "
+                                       "or state/model-live for `sim --feed live`; empty = don't persist)")
     p.add_argument("--entry", choices=["standard", "late"], default="standard",
                    help="late = late-window mode: only trade the last ~90 s, favourites only")
     p.add_argument("--resolution", choices=["spot", "twap"],
-                   help="how the Chainlink boundary price is read (default spot); check the market's rules")
+                   help="how the Chainlink boundary price is read (default twap, Polymarket's rule)")
     p.add_argument("--twap-secs", dest="twap_secs", type=float, help="TWAP averaging window (default 60)")
 
 
@@ -55,7 +57,13 @@ def cmd_sim(a) -> None:
 
     cfg = _bot_config(a)
     console = Console()
-    core = BotCore(cfg)
+    live_feed = a.feed == "live"
+    if live_feed:
+        cfg.resolution_source = "official"
+    if a.model_dir is None:
+        # a model trained on the synthetic market's planted edge must never drive a live run
+        a.model_dir = "state/model-live" if live_feed else "state/model"
+    core = BotCore(cfg, log=(lambda m: print(m, flush=True)) if live_feed and a.no_tui else None)
     broker = PaperBroker(core)
     if a.model_dir and not a.fresh:
         core.ml.load(a.model_dir)
@@ -94,13 +102,23 @@ def cmd_sim(a) -> None:
 
             async def run():
                 feed = LiveFeed(cfg.asset, cfg.window_secs)
-                with Live(render(core), console=console, refresh_per_second=4, screen=not a.no_tui) as live:
+                core.feed_status = feed.status
+                ui = contextlib.nullcontext() if a.no_tui else Live(
+                    render(core), console=console, refresh_per_second=4, screen=True)
+                saved = len(core.ml.y)
+                with ui as live:
                     async for s in feed.stream():
-                        step(s)
-                        if not a.no_tui:
+                        if s is not None:
+                            step(s)
+                        if a.model_dir and len(core.ml.y) != saved:  # samples take hours to collect
+                            core.ml.save(a.model_dir)
+                            saved = len(core.ml.y)
+                        if live is not None:
                             live.update(render(core))
-                        else:
-                            print(core.view.action, core.perf.summary(), feed.status, flush=True)
+                        elif s is None or int(s.ts) % 10 == 0:
+                            action = "WAITING FOR BINANCE" if s is None else core.view.action
+                            bad = [f"{c.name}: {c.detail}" for c in core.checks if not c.ok]
+                            print(action, core.perf.summary(), feed.status, "failing:", bad, flush=True)
 
             asyncio.run(run())
     except KeyboardInterrupt:
@@ -128,7 +146,7 @@ def cmd_node(a) -> None:
         sys.exit("Refusing to trade real money without --i-understand-the-risks")
     from .nautilus.live import run_node
 
-    run_node(_bot_config(a), live=a.live, model_dir=a.model_dir)
+    run_node(_bot_config(a), live=a.live, model_dir="state/model" if a.model_dir is None else a.model_dir)
 
 
 def main(argv=None) -> None:

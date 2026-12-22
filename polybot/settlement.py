@@ -85,8 +85,10 @@ class SettlementTracker:
     def has_position(self, window_start: int) -> bool:
         return any(p.window_start == window_start for p in self.open)
 
-    def settle(self, window_start: int, final_price: float, ts: float) -> list[ClosedTrade]:
-        """Resolve all positions of a window. Up wins if final price >= strike."""
+    def settle(self, window_start: int, final_price: float, ts: float,
+               outcome_up: bool | None = None) -> list[ClosedTrade]:
+        """Resolve all positions of a window: on the official outcome if given, else Up wins if
+        final price >= strike."""
         self.last_run_ts = ts
         done, keep = [], []
         for p in self.open:
@@ -94,7 +96,7 @@ class SettlementTracker:
         self.open = keep
         closed = []
         for p in done:
-            up = final_price >= p.strike
+            up = final_price >= p.strike if outcome_up is None else outcome_up
             won = (p.side == "UP") == up
             payout = p.shares if won else 0.0
             pnl = payout - p.cost

@@ -3,14 +3,17 @@
 Go in this order: **simulate → paper-trade on live data → paper-trade inside NautilusTrader →
 real money**. Don't skip a stage.
 
-> ⚠️ The live data feeds, the NautilusTrader node and real-order mode were written against the
-> public APIs and NautilusTrader 1.231 but have **not been run against the real services yet**.
-> Expect to debug steps 7–10. Prediction-market trading can lose money.
+> ⚠️ The live feed (step 7) follows the exchanges' current docs and is tested against documented
+> message samples, but check it on its first real run (see the checklist in step 7). The
+> NautilusTrader node (steps 9-10) **does not trade at the moment**: it relies on Polymarket's
+> retired price relay. Prediction-market trading can lose money.
 
 ## 1. Check you're allowed to trade
 
-- **Polymarket**: the international exchange this bot targets is restricted in some countries,
-  including the US, which has a separate Polymarket US. Check the terms for where you live.
+- **Polymarket**: the international exchange this bot targets is restricted in some countries and
+  provinces. In Ontario, Polymarket lists accounts as close-only; Alberta, British Columbia and
+  Quebec are reported blocked. The US has a separate Polymarket US. Reading public prices for
+  paper trading places no orders, but check the terms for where you live before going further.
 - **Binance**: the bot reads Binance USD-M futures data, which is blocked from some regions (US
   IPs included). If it's blocked where your server is, the market-data feed won't work.
 
@@ -35,7 +38,7 @@ cd polybot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q        # expect: 22 passed
+pytest -q        # expect: 35 passed
 ```
 
 ## 5. Simulate (no internet feeds, no money)
@@ -48,28 +51,49 @@ python -m polybot backtest --windows 400    # NautilusTrader backtest
 Ctrl+C stops it. This proves the software works. The synthetic market has a planted edge, so
 its profits mean nothing.
 
-## 6. Confirm the resolution rule (important)
+## 6. The resolution rule
 
-1. Open any **"Bitcoin Up or Down – 5 Minutes"** market on polymarket.com.
-2. Read its **Rules** section. Does it use the Chainlink price *at* the start and end, or a
-   60-second average (TWAP)?
-3. Use `--resolution spot` or `--resolution twap` to match in every command below.
-4. Once step 7 is running, compare a few windows' "price to beat" and Up/Down outcomes in the
-   bot's Event feed with the website. If they don't match, stop: the bot is resolving windows
-   differently from Polymarket.
+BTC 5-minute markets resolve on Chainlink's BTC/USD **60-second average** at both the start and
+the end of the window, and a tie goes to Up. That is the default (`--resolution twap`). If a
+market's **Rules** section ever says otherwise, `--resolution spot` uses single prices instead.
+
+Polymarket's free relay of that Chainlink price has been retired, and the replacement needs
+Polymarket API credentials plus a Chainlink key. The live paper mode needs neither:
+
+- **Inside a window** it estimates the price from Binance's index price (an average over several
+  exchanges). Its dollar level can differ from the website's "price to beat"; what matters is the
+  move since the open, where a constant difference cancels out.
+- **Wins, losses and training labels** come only from the result Polymarket publishes, usually a
+  few minutes after the window closes.
 
 ## 7. Paper-trade on live data (no keys, no money)
 
 ```bash
-python -m polybot sim --feed live --resolution spot      # or: --resolution twap
+python -m polybot sim --feed live
 ```
 
-- The **Health** panel should go green except **ML model**, which shows `COLLECTING`. It needs
-  about 400 labelled samples (≈2.5 hours) before it trades.
-- Model data is saved to `state/model` and reloaded on the next start.
+- Until Binance connects, the dashboard stays empty and **Data streams** shows why.
+- The **Health** panel should then go green except **ML model**, which shows `COLLECTING`. It
+  needs about 400 labelled samples (≈2.5 hours) before it trades.
+- Model data is saved to `state/model-live` after every resolved window. It is separate from the
+  synthetic simulation's model (`state/model`), whose planted edge must not drive a live run.
 - Add `--entry late` to try late-window mode.
 
-Let it run for **days**, not hours, before drawing conclusions.
+**Check on the first run:**
+
+1. **Data streams**: `binance book` and `binance market` say `streaming`; `quotes` and
+   `open interest` say `ok`. `HTTP 451` or `403` means your region or network is blocked.
+2. **Quotes**: the Up / Down prices match the current "Bitcoin Up or Down - 5 Minutes" market on
+   polymarket.com to within a cent or two.
+3. **Outcomes**: about 10 minutes in, the Event feed shows `resolved UP/DOWN (Polymarket: ...)`.
+   Compare a few with the website.
+4. **Estimate**: the same lines count how often the estimate agreed with Polymarket. Misses
+   should be rare and close to the strike. If it is under about 90% after 50 windows, the
+   estimate is too rough: don't trust the paper results.
+5. **Clock**: keep the machine's time synced (NTP). Windows are timed off the local clock.
+
+Paper fills assume the whole stake fills at the best ask, with no delay, so results are
+optimistic. Let it run for **days**, not hours, before drawing conclusions.
 
 ## 8. Keep it running on a server
 
@@ -78,7 +102,7 @@ Let it run for **days**, not hours, before drawing conclusions.
 ```bash
 tmux new -s polybot
 source .venv/bin/activate
-python -m polybot sim --feed live --resolution spot
+python -m polybot sim --feed live
 # detach: Ctrl+B then D      reattach: tmux attach -t polybot
 ```
 
@@ -95,14 +119,17 @@ sudo systemctl enable --now polybot
 journalctl -u polybot -f   # follow the output
 ```
 
-- The dashboard is interactive, so under systemd the bot runs with `--no-tui` and prints one
-  status line per second.
+- The dashboard is interactive, so under systemd the bot runs with `--no-tui` and prints
+  every event plus a status line every 10 seconds.
 - To change mode, edit `ExecStart` in `/etc/systemd/system/polybot.service` (the file has the
   three commands, two commented out). Then run
   `sudo systemctl daemon-reload && sudo systemctl restart polybot`.
 - `sudo systemctl stop polybot` sends Ctrl+C, so the bot saves its model before exiting.
 
 ## 9. NautilusTrader paper trading (needs credentials)
+
+> **Not working yet.** This mode still reads Polymarket's retired price relay (RTDS), so it never
+> gets a price to beat and will not trade. Stay on step 7 until it is ported.
 
 `python -m polybot node` runs the bot inside NautilusTrader with live data and **paper** fills
 (NautilusTrader's sandbox execution). NautilusTrader's Polymarket client needs wallet credentials
@@ -132,7 +159,7 @@ even for market data.
 6. **Run it**:
    ```bash
    set -a; source .env; set +a
-   python -m polybot node --resolution spot
+   python -m polybot node
    ```
    Logs go to `logs/`. `.env` is in `.gitignore`. Never commit it or paste it anywhere.
 
@@ -147,7 +174,7 @@ even for market data.
    ```
 3. **Start small**:
    ```bash
-   python -m polybot node --live --i-understand-the-risks --resolution spot --stake 5 --balance 100
+   python -m polybot node --live --i-understand-the-risks --stake 5 --balance 100
    ```
 4. **Watch it**: keep an eye on it for the first day. Any failing health check pauses trading;
    Ctrl+C (or `systemctl stop polybot`) stops it.
@@ -158,9 +185,9 @@ There's no built-in alerting or remote kill switch yet.
 
 | Symptom | Likely cause |
 |---|---|
-| Health: **Market feed** red | Binance websocket blocked or down: check region/firewall |
+| Dashboard empty, or Health: **Market feed** / **Reference** red | Binance websockets blocked or down: read **Data streams**, check region/firewall |
 | Health: **Quote freshness** red | No current `btc-updown-5m-<ts>` market found, or the CLOB API is unreachable |
-| Health: **Chainlink BTC/USD** red | Polymarket RTDS (`wss://ws-live-data.polymarket.com`) unreachable, or its message format changed (`polybot/feeds/chainlink.py`) |
+| No `resolved` events after 15 minutes | Polymarket has not published the outcome, or its format changed (`polybot/feeds/polymarket.py`) |
 | Health: **ML model** stays `COLLECTING` | Normal for the first ~2.5 h; check `state/model` is writable |
-| Strikes/outcomes differ from polymarket.com | Wrong `--resolution` (spot vs twap); see step 6 |
+| Estimate often DISAGREES | Clock out of sync, or Binance's index is a poor stand-in; see step 6 |
 | systemd unit fails at start | `state/` or `logs/` missing (see step 8), or wrong paths/user in the unit |

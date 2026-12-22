@@ -15,19 +15,15 @@ and XGBoost ML model"*:
 * **Health checks** cover the market feed, quote freshness, feature warm-up, ML model state
   (COLLECTING → TRAINING → READY), the settlement tracker, the market timer and risk limits. The
   bot trades only when all of them pass.
-* **Chainlink BTC/USD resolution**: as on Polymarket, each window's strike ("price to beat") is the
-  Chainlink BTC/USD price at window open. The outcome is Up if the Chainlink price at window close
-  is at or above it. The feed comes from Polymarket's free Real-Time Data Socket
-  (`wss://ws-live-data.polymarket.com`, topic `crypto_prices_chainlink`).
-* **Spot or TWAP resolution** (`--resolution spot|twap`): the boundary price is either the latest
-  Chainlink report at the boundary, or a time-weighted average over the 60 s before it. Third-party
-  sources say Polymarket switched to a 60 s TWAP in August 2026; I couldn't confirm it from
-  Polymarket, so **check a market's Rules section and pick accordingly**. Under TWAP the bot
-  estimates the settlement value from the part of the closing average already printed and feeds
-  that "locked-in" share to the model.
+* **Resolution**: as on Polymarket, a window is Up if the 60-second average BTC/USD price at its close
+  is at or above the one at its open (`--resolution twap`, the default; `spot` uses single prices).
+  Polymarket settles on Chainlink's average. Its free relay of that price is retired and the
+  replacement needs credentials, so `sim --feed live` estimates the price inside the window from
+  Binance's index price, and takes every win, loss and training label from the outcome Polymarket
+  publishes.
 * **Late-window mode** (`--entry late`): only trades between 210 s and 285 s into the window,
   backs only the market favourite, needs ≥ 80% model confidence, and uses a 2¢ edge threshold.
-* A **settlement tracker** holds positions until the closing Chainlink report arrives, then settles them.
+* A **settlement tracker** holds positions until the window's outcome is known, then settles them.
 * **Simulation mode** (paper money) is the default. Real orders need an explicit flag.
 * A **terminal UI** has the same panels as the video: Decision, Health, Performance, Active
   tasks, Activity and Event feed.
@@ -42,7 +38,7 @@ and XGBoost ML model"*:
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-pytest -q          # 22 tests: features, fees, edge gate, settlement, Chainlink resolution, core loop, Nautilus backtest
+pytest -q          # 35 tests: live feed, features, fees, edge gate, settlement, Chainlink resolution, core loop, Nautilus backtest
 ```
 
 ## Run
@@ -50,7 +46,7 @@ pytest -q          # 22 tests: features, fees, edge gate, settlement, Chainlink 
 | Command | What it does |
 |---|---|
 | `python -m polybot sim` | Simulation with the TUI on a synthetic market. It fast-forwards 150 windows so the ML engine can collect data, then plays 50 windows at 60× speed. |
-| `python -m polybot sim --feed live` | Simulation on **live public data** from Binance futures websockets and the Polymarket Gamma + CLOB books. Fills are paper only and no keys are needed. The model starts in COLLECTING and trades after about 400 labelled samples (~2.5 h). Model state persists in `state/model`. |
+| `python -m polybot sim --feed live` | Simulation on **live public data** from Binance futures websockets and the Polymarket Gamma + CLOB books. Fills are paper only and no keys are needed. The model starts in COLLECTING and trades after about 400 labelled samples (~2.5 h). Model state persists in `state/model-live`. |
 | `python -m polybot backtest --windows 400` | **NautilusTrader BacktestEngine**. Each window becomes two `BinaryOption` instruments (Up/Down) with 1-second quotes. Uses `PolymarketFeeModel`, IOC limit orders at the ask, and settles at 1.0/0.0 via `InstrumentClose(CONTRACT_EXPIRED)`. |
 | `python -m polybot node` | **NautilusTrader TradingNode**: Polymarket + Binance live data with `SandboxExecutionClient`, i.e. paper trading inside Nautilus. Needs the env vars in `.env.example`. |
 | `python -m polybot node --live --i-understand-the-risks` | Same, but sends **real orders** through Nautilus' Polymarket execution client. |
@@ -87,7 +83,9 @@ polybot/
   features.py      microstructure feature engineering (21 features)
   signals.py       weighted signal fusion -> score in [-100, 100]
   model.py         ML engine: collect -> train XGBoost (time-ordered holdout AUC/Brier) -> serve; persist
-  feeds/chainlink.py  Chainlink BTC/USD via Polymarket RTDS + as-of / TWAP price book
+  feeds/live.py       public Binance + Polymarket feed for `sim --feed live`
+  feeds/polymarket.py Gamma / CLOB response parsing (tokens, fee, outcome, quotes)
+  feeds/chainlink.py  as-of / TWAP price book (+ client for the retired Polymarket RTDS relay)
   resolution.py    spot vs TWAP resolution rule + settlement-value estimate (locked-in share)
   edge_gate.py     ML edge gate + Polymarket fee (rate * p * (1-p)) + stake sizing (fixed or fractional Kelly)
   settlement.py    positions, settlement tracker, performance (win rate, P&L, max drawdown)
@@ -97,7 +95,7 @@ polybot/
   tui.py           rich terminal UI
   feeds/           synthetic market, live Binance + Polymarket public feed
   nautilus/        MicroSnapshot custom data, PolyUpDownStrategy, backtest runner, live TradingNode
-tests/test_bot.py
+tests/
 ```
 
 ## How a decision is made
@@ -113,6 +111,8 @@ tests/test_bot.py
    labelled Up/Down. If Chainlink goes silent for `resolution_timeout_secs` (120 s), the bot
    settles on the last known Chainlink price and logs a warning. Set
    `resolution_source="exchange"` to use the exchange price instead (not what Polymarket uses).
+   With `sim --feed live` the reference is Binance's index price and the window instead waits a few
+   minutes for Polymarket's published outcome.
 4. Between 30 s and 240 s into the window, if every health check passes and the model is READY:
    `edge_up = P(up) − ask_up − fee(ask_up)` and `edge_down = (1−P(up)) − ask_down − fee(ask_down)`.
    The bot buys the better side if `edge ≥ min_edge`, `max(P, 1−P) ≥ min_confidence`, the price is
@@ -122,14 +122,11 @@ tests/test_bot.py
 
 ## Known gaps / next steps
 
-* The Chainlink feed is Polymarket's RTDS relay of the Chainlink Data Stream. Getting it straight
-  from Chainlink Data Streams needs paid API credentials; `ChainlinkPriceBook` can be fed from any
-  source. Whether Polymarket uses the spot report or a 60 s TWAP isn't confirmed in anything I
-  could read. Compare a few windows' strikes and outcomes on polymarket.com against
-  `--resolution spot` and `--resolution twap` before relying on either.
-* The live feed, node and RTDS client were written against the public APIs and Nautilus 1.231, but they
-  haven't been run against the real endpoints yet. Run them in simulation first and watch the
-  Health panel.
+* `node` mode still reads Chainlink from Polymarket's retired RTDS relay, so it gets no price to beat
+  and will not trade. The replacement, PolyBolt, needs Polymarket CLOB credentials plus a Chainlink key.
+* `sim --feed live` estimates the in-window price from Binance's index price. The Event feed counts
+  how often that estimate agrees with Polymarket's outcome.
+* Paper fills assume the whole stake fills at the best ask with no delay.
 * Replace the synthetic market with recorded real data, e.g. `PolymarketDataLoader` plus Binance
   historical trades, before believing any backtest.
 * Liquidations aren't streamed in `node` mode (Nautilus has no Binance `forceOrder` stream). The

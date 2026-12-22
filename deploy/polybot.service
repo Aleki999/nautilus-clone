@@ -18,11 +18,11 @@ EnvironmentFile=-/home/YOU/polybot/.env
 Environment=PYTHONUNBUFFERED=1
 
 # Paper trading on live public data (no keys, no orders):
-ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot sim --feed live --no-tui --resolution spot
+ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot sim --feed live --no-tui --resolution twap
 # NautilusTrader paper trading (needs .env):
-#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --resolution spot
+#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --resolution twap
 # REAL orders - only after weeks of paper results you trust:
-#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --live --i-understand-the-risks --resolution spot --stake 5 --balance 100
+#ExecStart=/home/YOU/polybot/.venv/bin/python -m polybot node --live --i-understand-the-risks --resolution twap --stake 5 --balance 100
 
 # Ctrl+C equivalent so the bot saves its model state on stop
 KillSignal=SIGINT

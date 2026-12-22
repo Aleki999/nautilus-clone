@@ -44,7 +44,7 @@ def _snap(ts, btc, ref=None):
 
 
 def test_strike_and_outcome_follow_chainlink_not_exchange():
-    core = BotCore(BotConfig())
+    core = BotCore(BotConfig(resolution_price="spot"))
     # Chainlink opens at 100_000; the exchange trades 50 higher the whole time
     for t in range(T0 - 5, T0 + 300):
         core.on_snapshot(_snap(t, 100_050, ref=100_000 if t < T0 + 290 else 99_990))
@@ -69,7 +69,7 @@ def test_no_strike_without_chainlink_means_no_trading():
 
 
 def test_stale_fallback_after_timeout():
-    core = BotCore(BotConfig(resolution_timeout_secs=30))
+    core = BotCore(BotConfig(resolution_timeout_secs=30, resolution_price="spot"))
     for t in range(T0 - 5, T0 + 300):
         core.on_snapshot(_snap(t, 100_000, ref=100_000 if t < T0 + 200 else 100_100))
     core.tracker.add(Position(T0, T0 + 300, "UP", 10, 0.5, 0.0, T0 + 60, core.strike))
