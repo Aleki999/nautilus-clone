@@ -4,9 +4,13 @@ Polymarket's crypto Up/Down rules: the market resolves Up if the Chainlink BTC/U
 price at the end of the window is >= the price at the start ("price to beat"), else Down.
 
 Chainlink Data Streams itself needs paid API credentials, but Polymarket relays the same
-stream for free on its Real-Time Data Socket (RTDS):
+stream for free on its Real-Time Data Socket (RTDS) until late 2026:
 
     wss://ws-live-data.polymarket.com   topic "crypto_prices_chainlink", filter {"symbol": "btc/usd"}
+
+RETIRED: Polymarket has replaced the RTDS price topics with PolyBolt, which needs CLOB
+credentials plus a Chainlink API key. `sim --feed live` no longer uses RTDS (see feeds/live.py);
+`polybot node` still does, so it gets no reference price and will not trade until it is ported.
 
 `ChainlinkRTDS` subscribes to that topic and appends every report to a `ChainlinkPriceBook`;
 `BotCore` keeps its own book fed from `Snapshot.ref_ticks`, so live, simulated and backtest
@@ -90,6 +94,20 @@ class ChainlinkPriceBook:
             area += cur_p * (t1 - cur_t)
             span = t1 - (t0 if bisect_right(self.ts, t0) > 0 else self.ts[0])
             return area / span if span > 0 else cur_p
+
+    def spans(self, t0: float, t1: float, max_gap: float) -> bool:
+        """True if reports cover all of [t0, t1] with no hole longer than max_gap."""
+        with self._lock:
+            i = bisect_right(self.ts, t0)
+            if i == 0 or not self.ts or self.ts[-1] < t1:
+                return False
+            prev = self.ts[i - 1]
+            while prev < t1:
+                if self.ts[i] - prev > max_gap:
+                    return False
+                prev = self.ts[i]
+                i += 1
+            return True
 
     def age(self, now: float) -> float:
         last = self.latest

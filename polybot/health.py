@@ -17,7 +17,7 @@ def run_checks(core, now: float) -> list[Check]:
     s = core.features.last
     checks = []
 
-    feed_age = now - s.ts if s else float("inf")
+    feed_age = now - (s.price_ts or s.ts) if s else float("inf")
     checks.append(Check("Market feed", feed_age <= cfg.max_feed_age_secs, f"last tick {feed_age:.1f}s ago" if s else "no data"))
 
     q_age = now - s.quote_ts if s and s.quote_ts else float("inf")
@@ -35,10 +35,11 @@ def run_checks(core, now: float) -> list[Check]:
 
     if core.uses_chainlink:
         age = core.chainlink.age(now)
-        checks.append(Check("Chainlink BTC/USD", age <= cfg.max_chainlink_age_secs,
+        name = "Reference (Binance index)" if core.official else "Chainlink BTC/USD"
+        checks.append(Check(name, age <= cfg.max_chainlink_age_secs,
                             f"last report {age:.1f}s ago" if age != float("inf") else "no reports yet"))
 
-    overdue = core.tracker.overdue(now, grace=cfg.resolution_timeout_secs + 10)
+    overdue = core.tracker.overdue(now, grace=core.settle_timeout + 10)
     checks.append(Check("Settlement tracker", not overdue, f"{len(core.tracker.open)} open, {len(overdue)} overdue"))
 
     timer_ok = core.window is not None and core.strike is not None

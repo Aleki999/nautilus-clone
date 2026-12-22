@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .polymarket import Outcome
 
 
 @dataclass
@@ -27,4 +31,8 @@ class Snapshot:
     # Chainlink BTC/USD reports (unix_secs, price) received since the previous snapshot.
     # Polymarket resolves Up/Down markets on this stream, not on the exchange price above.
     ref_ticks: list[tuple[float, float]] | None = None
+    # Live feed only
+    price_ts: float | None = None        # when btc_price was last updated (None = this snapshot)
+    outcomes: list[Outcome] | None = None  # official Polymarket results since the previous snapshot
+    taker_fee_rate: float | None = None  # the active market's published fee rate
     ref_price: float | None = None  # filled by BotCore: latest Chainlink price as of this snapshot

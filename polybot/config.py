@@ -50,26 +50,31 @@ class BotConfig:
     # --- risk / sizing ----------------------------------------------------------
     stake_usd: float = 10.0         # fixed stake per trade (the video uses $10)
     kelly_fraction: float = 0.0     # >0 enables fractional-Kelly sizing capped at stake_usd*3
-    max_open_positions: int = 1     # one position per 5-minute window
+    max_open_positions: int = 1     # in windows still running; closed ones only await settlement
     daily_loss_limit_usd: float = 100.0
     starting_balance: float = 1_000.0
 
     # --- fees (Polymarket crypto Up/Down taker fee, approximated) ---------------
-    # Polymarket formula: fee = shares * rate * p * (1 - p); crypto markets use rate 0.072
-    taker_fee_rate: float = 0.072
+    # Polymarket formula: fee = shares * rate * p * (1 - p); BTC 5-minute markets use rate 0.05.
+    # The live feed overrides this with the rate each market publishes.
+    taker_fee_rate: float = 0.05
 
     # --- resolution ---------------------------------------------------------------
     # "chainlink": strike & outcome from Chainlink BTC/USD (what Polymarket uses)
+    # "official":  in-window strike & price estimated from Snapshot.ref_ticks, but wins, losses and
+    #              training labels only from Polymarket's published outcome (`sim --feed live`)
     # "exchange":  strike & outcome from the exchange price in Snapshot.btc_price (approximation)
     resolution_source: str = "chainlink"
-    # how the boundary price is read: "spot" (latest report at/before the boundary) or
-    # "twap" (time-weighted average over the `twap_secs` ending at the boundary). See resolution.py.
-    resolution_price: str = "spot"
+    # how the boundary price is read: "twap" (time-weighted average over the `twap_secs`
+    # ending at the boundary, Polymarket's rule) or "spot" (latest report). See resolution.py.
+    resolution_price: str = "twap"
     twap_secs: float = 60.0
     max_chainlink_age_secs: float = 10.0
     # if no Chainlink report at/after window end arrives within this many seconds, settle on
     # the last known Chainlink price (and flag it) rather than leave positions stuck
     resolution_timeout_secs: float = 120.0
+    # same for the official outcome, which Polymarket publishes some time after the close
+    official_timeout_secs: float = 3600.0
 
     # --- health -----------------------------------------------------------------
     max_quote_age_secs: float = 5.0

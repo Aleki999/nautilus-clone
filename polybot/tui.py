@@ -71,7 +71,10 @@ def _tasks(core: BotCore) -> Panel:
         t.add_row("[green]▶[/]", "Market timer", f"window {core.windows_seen}, {core.window.remaining(now):.0f}s left")
     m = core.ml
     t.add_row("[green]▶[/]", "ML engine", f"{m.status.value} · {len(m.y)} samples · v{m.train_count}")
-    t.add_row("[green]▶[/]", "Data streams", "order flow · book · funding · OI · liquidations")
+    if core.feed_status:
+        t.add_row("[green]▶[/]", "Data streams", Text(" · ".join(f"{k}: {v}" for k, v in core.feed_status.items())))
+    else:
+        t.add_row("[green]▶[/]", "Data streams", "order flow · book · funding · OI · liquidations")
     return Panel(t, title="Active tasks", border_style="blue")
 
 

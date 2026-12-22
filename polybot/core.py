@@ -60,6 +60,9 @@ class BotCore:
         # windows that have ended but await their closing Chainlink report: start -> (window, strike)
         self.unresolved: dict[int, tuple[Window, float | None]] = {}
         self.last_sample_ts: float = 0.0
+        # official mode: how often our own estimate of the outcome matched Polymarket's
+        self.est_right = self.est_total = 0
+        self.feed_status: dict[str, str] = {}
         self.view = DecisionView()
         self.events: deque[str] = deque(maxlen=200)
         self.activity: deque[str] = deque(maxlen=200)
@@ -87,7 +90,16 @@ class BotCore:
     # -- main entry --------------------------------------------------------------
     @property
     def uses_chainlink(self) -> bool:
-        return self.cfg.resolution_source == "chainlink"
+        """Strike and settlement estimate come from the reference book, not the traded price."""
+        return self.cfg.resolution_source in ("chainlink", "official")
+
+    @property
+    def official(self) -> bool:
+        return self.cfg.resolution_source == "official"
+
+    @property
+    def settle_timeout(self) -> float:
+        return self.cfg.official_timeout_secs if self.official else self.cfg.resolution_timeout_secs
 
     def on_snapshot(self, s: Snapshot) -> OrderIntent | None:
         if s.ref_ticks:
@@ -96,6 +108,9 @@ class BotCore:
             s.ref_price = self.chainlink.price_at(s.ts)
         else:
             s.ref_price = s.btc_price
+        if s.taker_fee_rate is not None and s.taker_fee_rate != self.cfg.taker_fee_rate:
+            self.event(s.ts, f"Market taker fee rate is {s.taker_fee_rate} (was {self.cfg.taker_fee_rate})")
+            self.cfg.taker_fee_rate = s.taker_fee_rate
         w = window_for(s.ts, self.cfg.window_secs)
         if self.window is None or w.start != self.window.start:
             self._roll_window(w, s)
@@ -142,7 +157,7 @@ class BotCore:
         if not healthy or p_up is None:
             self.view.action = "SKIP (unhealthy)" if not healthy else "SKIP (no model)"
             return None
-        if len(self.tracker.open) >= self.cfg.max_open_positions:
+        if sum(p.window_end > s.ts for p in self.tracker.open) >= self.cfg.max_open_positions:
             self.view.action = "SKIP (max positions)"
             return None
 
@@ -176,6 +191,8 @@ class BotCore:
     def _src(self) -> str:
         if not self.uses_chainlink:
             return "exchange"
+        if self.official:
+            return "estimate"
         return f"Chainlink {self.cfg.twap_secs:.0f}s TWAP" if self.rule.method == "twap" else "Chainlink"
 
     def _strike_for(self, w: Window, s: Snapshot) -> float | None:
@@ -185,7 +202,10 @@ class BotCore:
         if not self.uses_chainlink:
             return s.btc_price
         # final once a report at/after the open has arrived
-        return self.rule.boundary_price(self.chainlink, w.start) if self.rule.ready(self.chainlink, w.start) else None
+        if not self.rule.ready(self.chainlink, w.start) or not self.rule.complete(
+                self.chainlink, w.start, self.cfg.max_chainlink_age_secs):
+            return None
+        return self.rule.boundary_price(self.chainlink, w.start)
 
     def _roll_window(self, w: Window, s: Snapshot) -> None:
         prev = self.window
@@ -200,7 +220,43 @@ class BotCore:
         self.view = DecisionView()
         self.event(s.ts, f"Trading window opened {w.slug(self.cfg.asset)}")
 
+    def _resolve_official(self, s: Snapshot) -> None:
+        for o in s.outcomes or []:
+            w, strike = self.unresolved.pop(o.window_start, (None, None))
+            if w is None:
+                continue
+            slug = w.slug(self.cfg.asset)
+            if strike is None:
+                self.ml.pending.pop(w.start, None)
+                self.event(s.ts, f"Window {slug} skipped: no complete price data at open")
+                continue
+            est = self.rule.boundary_price(self.chainlink, w.end)
+            est_up = est >= strike
+            self.est_total += 1
+            self.est_right += est_up == o.went_up
+            ptb = f"{o.price_to_beat:,.2f}" if o.price_to_beat is not None else "n/a"
+            fin = f"{o.final_price:,.2f}" if o.final_price is not None else "n/a"
+            self.event(s.ts, f"Window {slug} resolved {'UP' if o.went_up else 'DOWN'} (Polymarket: "
+                             f"{ptb} to {fin}; our estimate: {strike:,.2f} to {est:,.2f}, "
+                             f"{'agrees' if est_up == o.went_up else 'DISAGREES'}, "
+                             f"{self.est_right}/{self.est_total} right)")
+            self._settle(w, est, s.ts, o.went_up)
+        for start, (w, strike) in sorted(self.unresolved.items()):
+            if s.ts <= w.end + self.settle_timeout:
+                continue
+            del self.unresolved[start]
+            self.ml.pending.pop(start, None)  # never train on a guessed label
+            self.event(s.ts, f"WARNING no official outcome for {w.slug(self.cfg.asset)} after "
+                             f"{self.settle_timeout:.0f}s; any position settles on our estimate")
+            final = self.rule.boundary_price(self.chainlink, w.end)
+            if strike is not None and final is not None:
+                for t in self.tracker.settle(w.start, final, s.ts):
+                    self._report(t)
+
     def _resolve_pending(self, s: Snapshot) -> None:
+        if self.official:
+            self._resolve_official(s)
+            return
         for start, (w, strike) in sorted(self.unresolved.items()):
             if strike is None:
                 # never saw the opening price: no valid label, and no trade was possible
@@ -226,7 +282,10 @@ class BotCore:
         went_up = final >= strike
         self.event(ts, f"Window {w.slug(self.cfg.asset)} resolved {'UP' if went_up else 'DOWN'} "
                        f"({source} {final:,.2f} vs {strike:,.2f})")
-        for t in self.tracker.settle(w.start, final, ts):
+        self._settle(w, final, ts, went_up)
+
+    def _settle(self, w: Window, final: float, ts: float, went_up: bool) -> None:
+        for t in self.tracker.settle(w.start, final, ts, went_up):
             self._report(t)
         was_ready = self.ml.model is not None
         n_before = self.ml.train_count

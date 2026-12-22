@@ -1,13 +1,12 @@
 """How a window's reference price is read from the Chainlink BTC/USD book.
 
 Polymarket's rule: Up if the Chainlink BTC/USD price at window end >= the price at window start.
-What "price at" means is not settled in public sources:
+Two readings of "price at" are supported:
 
-* "spot": the latest Chainlink report at or before the boundary.
-* "twap": a time-weighted average over the `twap_secs` (default 60) ending at the boundary.
-  Several third-party sources say crypto Up/Down markets have used a 60 s Chainlink TWAP at
-  both open and close since August 2026. This is unconfirmed by Polymarket in anything I
-  could read, so check a market's Rules section before choosing.
+* "twap" (default): a time-weighted average over the `twap_secs` (60) ending at the boundary.
+  Polymarket's changelog: 5-minute crypto markets have used the 60 s Chainlink TWAP since
+  2026-08-14, for both the opening price and the final price. A tie resolves Up.
+* "spot": the latest Chainlink report at or before the boundary (the rule before 2026-08-07).
 
 The same rule is used for the strike, the outcome and the bot's estimate of where the
 settlement price will land (which is what makes the TWAP "locked-in" edge visible to the model).
@@ -25,7 +24,7 @@ METHODS = ("spot", "twap")
 
 @dataclass(frozen=True)
 class ResolutionRule:
-    method: str = "spot"
+    method: str = "twap"
     twap_secs: float = 60.0
 
     def __post_init__(self):
@@ -37,6 +36,11 @@ class ResolutionRule:
     def ready(self, book: ChainlinkPriceBook, t: float) -> bool:
         """The boundary value is final once a report at/after the boundary has arrived."""
         return book.covers(t)
+
+    def complete(self, book: ChainlinkPriceBook, t: float, max_gap: float) -> bool:
+        """Whether the book has the data behind boundary_price(t): a TWAP over a window that
+        started before the first report, or that has a hole in it, would be a wrong strike."""
+        return self.method == "spot" or book.spans(t - self.twap_secs, t, max_gap)
 
     def boundary_price(self, book: ChainlinkPriceBook, t: float) -> float | None:
         if self.method == "twap":
