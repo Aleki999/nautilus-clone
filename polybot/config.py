@@ -73,7 +73,7 @@ class BotConfig:
     # if no Chainlink report at/after window end arrives within this many seconds, settle on
     # the last known Chainlink price (and flag it) rather than leave positions stuck
     resolution_timeout_secs: float = 120.0
-    # same for the official outcome, which Polymarket publishes minutes after the close
+    # same for the official outcome, which Polymarket publishes some time after the close
     official_timeout_secs: float = 3600.0
 
     # --- health -----------------------------------------------------------------

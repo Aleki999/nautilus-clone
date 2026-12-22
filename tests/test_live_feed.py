@@ -97,6 +97,27 @@ def test_parse_outcome_only_when_final():
         assert parse_outcome(event(**(RESOLVED | change)), T0) is None
 
 
+# Trimmed copies of real Gamma responses, captured 2026-12-22
+REAL_OPEN = {"eventMetadata": {"priceToBeat": 45520.09248931223}, "markets": [{
+    "slug": "btc-updown-5m-1797907500", "version": "v2", "closed": False, "outcomes": '["Up", "Down"]',
+    "outcomePrices": '["0.315", "0.685"]',
+    "positionIds": ["554350002667425357600839028440180534767551126641465361320588532857306087424",
+                    "554350002667425357600839028440180534767551126641465361320588532857306087425"],
+    "resolutionStatus": "active", "umaResolutionStatus": None, "feesEnabled": True,
+    "feeSchedule": {"exponent": 1, "rate": 0.05, "takerOnly": True, "rebateRate": 0.2}}]}
+REAL_CLOSED = {"eventMetadata": {"finalPrice": 45520.09248931223, "priceToBeat": 45494.592824558546}, "markets": [{
+    "slug": "btc-updown-5m-1797907200", "version": "v2", "closed": True, "outcomes": '["Up", "Down"]',
+    "outcomePrices": '["1", "0"]', "resolutionStatus": "resolved", "umaResolutionStatus": None}]}
+
+
+def test_real_gamma_responses():
+    m = parse_market(REAL_OPEN)
+    assert m.up_token.endswith("424") and m.down_token.endswith("425") and m.taker_fee_rate == 0.05
+    assert parse_outcome(REAL_OPEN, 1797907500) is None
+    assert parse_outcome(REAL_CLOSED, 1797907200) == Outcome(
+        1797907200, True, 45494.592824558546, 45520.09248931223)
+
+
 def test_best_quotes_any_sort_order():
     assert best_quotes(BOOK) == (0.45, 0.46)
     assert best_quotes({"bids": BOOK["bids"][::-1], "asks": BOOK["asks"][::-1]}) == (0.45, 0.46)

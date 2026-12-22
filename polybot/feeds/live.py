@@ -34,7 +34,7 @@ GAMMA_EVENT = "https://gamma-api.polymarket.com/events/slug/"
 CLOB_BOOK = "https://clob.polymarket.com/book"
 
 WS_SILENCE_SECS = 15.0      # both sockets normally deliver at least once a second
-OUTCOME_POLL_SECS = 15.0    # outcomes show up a few minutes after close
+OUTCOME_POLL_SECS = 15.0    # outcomes showed up ~30 s after close when checked
 OUTCOME_GIVE_UP_SECS = 7200.0
 
 

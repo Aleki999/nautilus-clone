@@ -38,7 +38,7 @@ cd polybot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q        # expect: 35 passed
+pytest -q        # expect: 36 passed
 ```
 
 ## 5. Simulate (no internet feeds, no money)
@@ -63,8 +63,8 @@ Polymarket API credentials plus a Chainlink key. The live paper mode needs neith
 - **Inside a window** it estimates the price from Binance's index price (an average over several
   exchanges). Its dollar level can differ from the website's "price to beat"; what matters is the
   move since the open, where a constant difference cancels out.
-- **Wins, losses and training labels** come only from the result Polymarket publishes, usually a
-  few minutes after the window closes.
+- **Wins, losses and training labels** come only from the result Polymarket publishes, usually
+  within a minute of the window closing.
 
 ## 7. Paper-trade on live data (no keys, no money)
 
@@ -83,9 +83,10 @@ python -m polybot sim --feed live
 
 1. **Data streams**: `binance book` and `binance market` say `streaming`; `quotes` and
    `open interest` say `ok`. `HTTP 451` or `403` means your region or network is blocked.
+   If only `open interest` is blocked the bot still runs, without that one signal.
 2. **Quotes**: the Up / Down prices match the current "Bitcoin Up or Down - 5 Minutes" market on
    polymarket.com to within a cent or two.
-3. **Outcomes**: about 10 minutes in, the Event feed shows `resolved UP/DOWN (Polymarket: ...)`.
+3. **Outcomes**: 6 to 11 minutes in, the Event feed shows `resolved UP/DOWN (Polymarket: ...)`.
    Compare a few with the website.
 4. **Estimate**: the same lines count how often the estimate agreed with Polymarket. Misses
    should be rare and close to the strike. If it is under about 90% after 50 windows, the
