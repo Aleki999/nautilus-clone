@@ -153,7 +153,11 @@ def test_polymarket_polling_over_a_window_change():
             assert s.up_ask is None and s.quote_ts is None  # old window's quotes are not reused
 
             await f._poll_outcomes(http, T0 + 299)
-            await f._poll_outcomes(http, T0 + 301)
+            resolved = True
+            await f._poll_outcomes(http, T0 + 330)  # too early: Gamma would cache the answer
+            assert f.awaiting == {T0}
+            resolved = False
+            await f._poll_outcomes(http, T0 + 361)
             assert f.awaiting == {T0} and f.snapshot(T0 + 302).outcomes == []
             resolved = True
             await f._poll_outcomes(http, T0 + 400)

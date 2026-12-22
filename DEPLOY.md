@@ -64,7 +64,7 @@ Polymarket API credentials plus a Chainlink key. The live paper mode needs neith
   exchanges). Its dollar level can differ from the website's "price to beat"; what matters is the
   move since the open, where a constant difference cancels out.
 - **Wins, losses and training labels** come only from the result Polymarket publishes, usually
-  within a minute of the window closing.
+  1 to 6 minutes after the window closes (its responses are cached for 5 minutes).
 
 ## 7. Paper-trade on live data (no keys, no money)
 
@@ -86,7 +86,7 @@ python -m polybot sim --feed live
    If only `open interest` is blocked the bot still runs, without that one signal.
 2. **Quotes**: the Up / Down prices match the current "Bitcoin Up or Down - 5 Minutes" market on
    polymarket.com to within a cent or two.
-3. **Outcomes**: 6 to 11 minutes in, the Event feed shows `resolved UP/DOWN (Polymarket: ...)`.
+3. **Outcomes**: 7 to 16 minutes in, the Event feed shows `resolved UP/DOWN (Polymarket: ...)`.
    Compare a few with the website.
 4. **Estimate**: the same lines count how often the estimate agreed with Polymarket. Misses
    should be rare and close to the strike. If it is under about 90% after 50 windows, the
@@ -188,7 +188,7 @@ There's no built-in alerting or remote kill switch yet.
 |---|---|
 | Dashboard empty, or Health: **Market feed** / **Reference** red | Binance websockets blocked or down: read **Data streams**, check region/firewall |
 | Health: **Quote freshness** red | No current `btc-updown-5m-<ts>` market found, or the CLOB API is unreachable |
-| No `resolved` events after 15 minutes | Polymarket has not published the outcome, or its format changed (`polybot/feeds/polymarket.py`) |
+| No `resolved` events after 20 minutes | Polymarket has not published the outcome, or its format changed (`polybot/feeds/polymarket.py`) |
 | Health: **ML model** stays `COLLECTING` | Normal for the first ~2.5 h; check `state/model` is writable |
 | Estimate often DISAGREES | Clock out of sync, or Binance's index is a poor stand-in; see step 6 |
 | systemd unit fails at start | `state/` or `logs/` missing (see step 8), or wrong paths/user in the unit |

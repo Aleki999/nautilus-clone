@@ -112,7 +112,7 @@ tests/
    settles on the last known Chainlink price and logs a warning. Set
    `resolution_source="exchange"` to use the exchange price instead (not what Polymarket uses).
    With `sim --feed live` the reference is Binance's index price and the window instead waits
-   for Polymarket's published outcome, usually under a minute.
+   for Polymarket's published outcome, usually 1 to 6 minutes.
 4. Between 30 s and 240 s into the window, if every health check passes and the model is READY:
    `edge_up = P(up) − ask_up − fee(ask_up)` and `edge_down = (1−P(up)) − ask_down − fee(ask_down)`.
    The bot buys the better side if `edge ≥ min_edge`, `max(P, 1−P) ≥ min_confidence`, the price is

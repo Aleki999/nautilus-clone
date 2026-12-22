@@ -34,7 +34,10 @@ GAMMA_EVENT = "https://gamma-api.polymarket.com/events/slug/"
 CLOB_BOOK = "https://clob.polymarket.com/book"
 
 WS_SILENCE_SECS = 15.0      # both sockets normally deliver at least once a second
-OUTCOME_POLL_SECS = 15.0    # outcomes showed up ~30 s after close when checked
+# Outcomes are published ~30 s after close, but Gamma responses are cached for 5 minutes: asking
+# too early would pin a "not resolved yet" answer for that long, so wait before the first request
+OUTCOME_FIRST_POLL_SECS = 60.0
+OUTCOME_POLL_SECS = 15.0
 OUTCOME_GIVE_UP_SECS = 7200.0
 
 
@@ -156,7 +159,7 @@ class LiveFeed:
     async def _poll_outcomes(self, http: httpx.AsyncClient, now: float) -> None:
         for start in sorted(self.awaiting):
             end = start + self.window_secs
-            if now < end:
+            if now < end + OUTCOME_FIRST_POLL_SECS:
                 continue
             event = await self._event(http, start)
             out = parse_outcome(event, start) if event else None
