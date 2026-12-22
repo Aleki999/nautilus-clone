@@ -10,10 +10,11 @@ real money**. Don't skip a stage.
 
 ## 1. Check you're allowed to trade
 
-- **Polymarket**: the international exchange this bot targets is restricted in some countries and
-  provinces. In Ontario, Polymarket lists accounts as close-only; Alberta, British Columbia and
-  Quebec are reported blocked. The US has a separate Polymarket US. Reading public prices for
-  paper trading places no orders, but check the terms for where you live before going further.
+- **Polymarket**: the international exchange this bot targets doesn't accept new positions from
+  some places, on its website or its API. The [current list](https://docs.polymarket.com/api-reference/geoblock)
+  includes the US and, in Canada, Quebec, Ontario, Alberta and British Columbia. Using a VPN to get
+  around this breaks its terms. If you're on the list, stop at step 8: paper trading only reads
+  public prices and places no orders, but step 10 isn't open to you.
 - **Binance**: the bot reads Binance USD-M futures data, which is blocked from some regions (US
   IPs included). If it's blocked where your server is, the market-data feed won't work.
 
@@ -165,6 +166,8 @@ even for market data.
    Logs go to `logs/`. `.env` is in `.gitignore`. Never commit it or paste it anywhere.
 
 ## 10. Real money (only after weeks of paper results you trust)
+
+> Not available if Polymarket restricts where you live, which includes Quebec. See step 1.
 
 1. **Fund the wallet**: deposit a small amount of **pUSD** (Polymarket's collateral) and a
    little **POL** for gas.
